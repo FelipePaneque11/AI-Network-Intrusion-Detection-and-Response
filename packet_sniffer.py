@@ -67,6 +67,7 @@ def process_packets(packet):
         "source_port": source_port,
         "destination_port": destination_port,
         "protocol": protocol,
+        "DNS": get_dns_query(packet),
         "Packet size": packet_size,
         "Time": time,
         "TCP Flag": tcp_flags,
@@ -114,14 +115,30 @@ def get_tcp_flag_description(packet):
 
     return " | ".join(descriptions)
 
+def get_dns_query(packet):
+    if not packet.haslayer(scapy.DNS):
+        return None
+
+    dns = packet[scapy.DNS]
+
+    #qr is 0 for a query and 1 for a response
+    if dns.qr != 0 or not dns.qd:
+        return None
+
+    #Read the first question and remove the trailing fot for display
+    name = dns.qd[0].qname.decode("utf-8", errors="replace")
+    return name.removesuffix(".") or "."
+
 
 def sniff():
+    #show selected interface
+    print("Selected network interface: " + scapy.conf.iface.name)
+
     scapy.sniff(
         store=False,
         prn=process_packets
     )
 
-#show selected interface
-print("Selected network interface: " + scapy.conf.iface.name)
-#start capturing packets
-sniff()
+#start capture only if we call this file directly
+if __name__ == "__main__":
+    sniff()
