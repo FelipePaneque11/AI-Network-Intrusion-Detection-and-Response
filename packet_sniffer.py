@@ -5,6 +5,8 @@ from threading import Event, Thread
 from time import monotonic
 
 from config import configure_environment
+configure_environment()
+
 from packet_labels import endpoint_label, local_ip_addresses
 
 import scapy.all as scapy
@@ -145,8 +147,6 @@ def get_dns_query(packet):
 # START CAPTURING PACKETS
 #-------------------------------------------------------------
 def sniff(on_packet=None, stop_requested=None):
-    configure_environment()
-
     if stop_requested is None:
         stop_requested = Event()
 
