@@ -5,8 +5,7 @@ from datetime import datetime, timezone
 counter = 0
 packets = {}
 
-def process_packets(packet):
-    global counter
+def get_packet_details(packet):
 
     #Skip packets without an IPv4 layer.
     if not packet.haslayer(scapy.IP):
@@ -60,8 +59,7 @@ def process_packets(packet):
     else:
         protocol = "Other"
 
-    counter += 1
-    packets[counter] = {
+    return {
         "source_ip": source_ip,
         "destination_ip": destination_ip,
         "source_port": source_port,
@@ -74,46 +72,32 @@ def process_packets(packet):
         "Timestamp": timestamp
     }
 
-    #Print as json format
-    print(f"Packet {counter}:\n{json.dumps(packets[counter], indent=4)}\n")
+def get_tcp_flag_description(packet, *, names_only=False):
+    """Return a plain-language explanation, or just the flag names for a table cell."""
+    # TCP control bits in display order. A packet can carry several at once.
+    flag_definitions = (
+        (0x002, "SYN", "Synchronize - the sender wants to open a connection."),
+        (0x001, "FIN", "Finish - the sender has finished sending. The other device can still send data."),
+        (0x004, "RST", "Reset - the sender is refusing or resetting the connection."),
+        (0x008, "PSH", "Push - the sender asks the receiving device to pass data to its app promptly."),
+        (0x010, "ACK", "Acknowledge - the sender confirms what it has received so far."),
+        (0x020, "URG", "Urgent - the sender marks some data for urgent handling."),
+        (0x040, "ECE", "Explicit Congestion Notification Echo - helps the devices exchange information about network congestion."),
+        (0x080, "CWR", "Congestion Window Reduced - helps signal how the sender handles network congestion."),
+        (0x100, "AE", "Accurate ECN - helps the devices track network congestion more precisely."),
+    )
 
-def get_tcp_flag_description(packet):
-    flags = str(packet[scapy.TCP].flags)
+    bits = int(packet[scapy.TCP].flags)
+    if bits == 0:
+        return "None" if names_only else "This TCP packet has no flags set."
 
-    descriptions = []
-
-    # Check each TCP flag
-    if "S" in flags:
-        descriptions.append("SYN - Initiates a TCP connection")
-
-    if "A" in flags:
-        descriptions.append("ACK - Acknowledges received data")
-
-    if "F" in flags:
-        descriptions.append("FIN - Requests connection termination")
-
-    if "R" in flags:
-        descriptions.append("RST - Resets a connection")
-
-    if "P" in flags:
-        descriptions.append("PSH - Requests prompt delivery of data")
-
-    if "U" in flags:
-        descriptions.append("URG - Indicates urgent data")
-
-    if "E" in flags:
-        descriptions.append("ECE - ECN-related congestion signalling")
-
-    if "C" in flags:
-        descriptions.append("CWR - Congestion Window Reduced")
-
-    if "N" in flags:
-        descriptions.append("NS - ECN Nonce Sum (historical)")
-
-    if not descriptions:
-        return "No TCP flags set"
-
-    return " | ".join(descriptions)
+    flags = [(name, meaning) for mask, name, meaning in flag_definitions if bits & mask]
+    names = " + ".join(name for name, _ in flags)
+    if names_only:
+        return names
+    if bits == 0x012:  # SYN + ACK during connection setup
+        return "Synchronize + Acknowledge - the sender received the request to connect and is ready to connect too."
+    return "  ".join(meaning for _, meaning in flags)
 
 def get_dns_query(packet):
     if not packet.haslayer(scapy.DNS):
@@ -138,6 +122,18 @@ def sniff():
         store=False,
         prn=process_packets
     )
+
+def process_packets(packet):
+    global counter
+
+    details = get_packet_details(packet)
+    if details is None:
+        return
+
+    counter += 1
+    packets[counter] = details
+    print(f"Packet {counter}:\n{json.dumps(details, indent=4)}\n")
+
 
 #start capture only if we call this file directly
 if __name__ == "__main__":
