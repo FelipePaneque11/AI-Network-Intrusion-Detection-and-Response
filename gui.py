@@ -1,31 +1,18 @@
-﻿"""Tkinter dashboard for continuous packet capture."""
+﻿# Tkinter dashboard for continuous packet capture.
 
 from collections import deque
-from datetime import datetime, timezone
-from ipaddress import ip_address
-from queue import Empty, Queue
-from threading import Event, Thread
+from queue import Empty
 from time import monotonic
+
 import tkinter as tk
 from tkinter import ttk
 
-from config import configure_environment
+from packet_sniffer import PacketCapture
 
 
-# Capture settings and packet table columns
-VISIBLE_ROWS = 2000
+# Dashboard settings and packet table columns
+VISIBLE_ROWS = 5000
 ACTIVE_WINDOW_SECONDS = 5
-PORT_SERVICES = {
-    ("TCP", 22): "remote login (SSH)",
-    ("TCP", 53): "name lookup (DNS)",
-    ("UDP", 53): "name lookup (DNS)",
-    ("TCP", 80): "web (HTTP)",
-    ("TCP", 443): "secure web (HTTPS)",
-    ("UDP", 443): "secure web (HTTPS)",
-    ("UDP", 123): "clock sync",
-    ("UDP", 5353): "local device discovery",
-}
-
 COLUMNS = (
     ("Time", "Time (UTC)", 155),
     ("sender", "From", 250),
@@ -39,99 +26,6 @@ COLUMNS = (
 )
 
 
-def local_ip_addresses(interfaces):
-    addresses = {"127.0.0.1", "::1"}
-    for interface in interfaces:
-        for family in (4, 6):
-            for value in interface.ips.get(family, ()):
-                address = ip_address(value.split("%")[0])
-                if not address.is_unspecified and not address.is_multicast:
-                    addresses.add(str(address))
-    return addresses
-
-
-def endpoint_label(address, protocol, port, local_addresses):
-    if not address:
-        return ""
-    if address in local_addresses:
-        return f"Your computer ({address})"
-    service = PORT_SERVICES.get((protocol, port))
-    if service:
-        return f"Likely {service} ({address})"
-    return address
-
-
-def get_display_details(packet, local_addresses=()):
-    from scapy.all import ARP, ICMP, IPv6, TCP, UDP
-    from packet_sniffer import get_dns_query, get_packet_details, get_tcp_flag_description
-
-    details = get_packet_details(packet)
-    if details is None:
-        # The console parser handles IPv4. Other frames can still appear in the table.
-        if IPv6 in packet:
-            source, destination = packet[IPv6].src, packet[IPv6].dst
-            protocol = "IPv6"
-        elif ARP in packet:
-            source, destination = packet[ARP].psrc, packet[ARP].pdst
-            protocol = "ARP"
-        else:
-            source = getattr(packet, "src", None)
-            destination = getattr(packet, "dst", None)
-            protocol = packet.name
-        transport = packet.getlayer(TCP) or packet.getlayer(UDP)
-        if transport:
-            protocol = transport.name
-        elif ICMP in packet:
-            protocol = "ICMP"
-        details = {
-            "source_ip": source,
-            "destination_ip": destination,
-            "source_port": transport.sport if transport else None,
-            "destination_port": transport.dport if transport else None,
-            "protocol": protocol,
-            "DNS": get_dns_query(packet),
-            "Packet size": len(packet),
-            "Time": datetime.fromtimestamp(float(packet.time), timezone.utc).strftime(" %H:%M:%S %d-%m-%Y"),
-        }
-        details["TCP Flag"] = get_tcp_flag_description(packet) if TCP in packet else None
-    details["TCP flags"] = get_tcp_flag_description(packet, names_only=True) if TCP in packet else None
-    details["sender"] = endpoint_label(details["source_ip"], details["protocol"],
-                                       details["source_port"], local_addresses)
-    details["recipient"] = endpoint_label(details["destination_ip"], details["protocol"],
-                                          details["destination_port"], local_addresses)
-    return details
-
-
-# Capture worker: only the Tk thread reads or changes widgets.
-def capture_packets(stop_requested, events):
-    try:
-        configure_environment()
-        from scapy.all import AsyncSniffer, conf
-
-        local_addresses = local_ip_addresses(conf.ifaces.values())
-
-        def on_packet(packet):
-            details = get_display_details(packet, local_addresses)
-            events.put(("packet", monotonic(), details))
-
-        ready = Event()
-        sniffer = AsyncSniffer(prn=on_packet, store=False, started_callback=ready.set)
-        if not stop_requested.is_set():
-            sniffer.start()
-            # Stop can be requested while the capture socket is still opening.
-            while sniffer.thread.is_alive():
-                if ready.is_set() and stop_requested.is_set():
-                    if sniffer.running:
-                        sniffer.stop(join=False)
-                    break
-                sniffer.join(timeout=0.1)
-            sniffer.join()
-    except Exception as error:
-        events.put(("error", monotonic(), str(error)))
-    else:
-        events.put(("finished", monotonic(), None))
-
-
 class CaptureDashboard:
     def __init__(self, window):
         self.window = window
@@ -141,9 +35,8 @@ class CaptureDashboard:
         self.body = ttk.Frame(window, padding=12)
         self.body.pack(fill="both", expand=True)
 
-        self.events = Queue(maxsize=5000)
         self.rows = deque()
-        self.stop_requested = None
+        self.capture = None
         self.closing = False
         self.status = tk.StringVar(value="Ready to capture")
         self.build_summary()
@@ -236,21 +129,20 @@ class CaptureDashboard:
 
     def start_capture(self):
         self.clear_table()
-        self.stop_requested = Event()
+        self.capture = PacketCapture()
         self.start.configure(text="Stop capture", command=self.stop_capture)
         self.clear.configure(state="disabled")
         self.status.set("Capturing")
-        Thread(target=capture_packets, args=(self.stop_requested, self.events),
-               daemon=True).start()
+        self.capture.start()
         self.poll_capture()
 
     def stop_capture(self):
-        self.stop_requested.set()
+        self.capture.stop()
         self.start.configure(state="disabled")
         self.status.set("Stopping capture...")
 
     def close(self):
-        if self.stop_requested is None:
+        if self.capture is None:
             self.window.destroy()
         else:
             self.closing = True
@@ -261,7 +153,7 @@ class CaptureDashboard:
         delay = 1
         for _ in range(150):
             try:
-                event, when, data = self.events.get_nowait()
+                event, when, data = self.capture.events.get_nowait()
             except Empty:
                 delay = 100
                 break
@@ -270,7 +162,7 @@ class CaptureDashboard:
                     self.display_packet(when, data)
             else:
                 # The worker queues its final event after the last packet.
-                self.stop_requested = None
+                self.capture = None
                 if self.closing:
                     self.window.destroy()
                     return
