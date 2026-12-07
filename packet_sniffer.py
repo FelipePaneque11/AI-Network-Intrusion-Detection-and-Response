@@ -1,10 +1,10 @@
-import json
-from datetime import datetime, timezone
-from queue import Queue
-from threading import Event, Thread
-from time import monotonic
+import json #To print packet details neatly
+from datetime import datetime, timezone #To convert a packet's timestamp into a readable date and time.
+from queue import Queue #Imports a queue: a waiting line for data
+from threading import Event, Thread #To let work run in the background while the rest of the application continues running.
+from time import monotonic #Elapsed time clock
 
-from config import configure_environment
+from config import configure_environment # Configures Scapy’s cache location on Windows
 configure_environment()
 
 from packet_labels import endpoint_label, local_ip_addresses
@@ -12,7 +12,7 @@ from packet_labels import endpoint_label, local_ip_addresses
 import scapy.all as scapy
 from scapy.layers.inet import TCP
 from scapy.layers.dns import DNS
-from scapy.all import AsyncSniffer, conf
+from scapy.all import AsyncSniffer, conf # Captures packets in a background thread.
 
 counter = 0
 packets = {}
@@ -23,20 +23,25 @@ def get_packet_details(packet, *, include_non_ipv4=False):
         return
 
     #-----------------------------------------------------------
-    #Extract source and destination addresses
+    #      Extract source and destination addresses
     #-----------------------------------------------------------
+
+    #IPV4
     if packet.haslayer(scapy.IP):
         source_ip = packet[scapy.IP].src
         destination_ip = packet[scapy.IP].dst
         protocol = "Other"
+    #IPV6
     elif packet.haslayer(scapy.IPv6):
         source_ip = packet[scapy.IPv6].src
         destination_ip = packet[scapy.IPv6].dst
         protocol = "IPv6"
+    #ARP -> ARP helps devices find the MAC Address associated with an IPv4 address on their local network
     elif packet.haslayer(scapy.ARP):
         source_ip = packet[scapy.ARP].psrc
         destination_ip = packet[scapy.ARP].pdst
         protocol = "ARP"
+    #OTHER
     else:
         source_ip = getattr(packet, "src", None)
         destination_ip = getattr(packet, "dst", None)
@@ -44,40 +49,30 @@ def get_packet_details(packet, *, include_non_ipv4=False):
 
     source_port = None
     destination_port = None
-    packet_size = len(packet)
-    timestamp = float(packet.time)
+    packet_size = len(packet)      #Gets the packet’s length in bytes.
+    timestamp = float(packet.time) #Reads the packet’s capture time and converts it to a decimal number
     tcp_flags = None
 
     #timestamp format
     dt_object = datetime.fromtimestamp(timestamp, tz=timezone.utc)
-    time = dt_object.strftime(" %H:%M:%S %d-%m-%Y")
-
-
-    #-------------------------------------------------------
-    #TCP Flags
-    # [S]	SYN	Initiates a TCP connection
-    # [A]	ACK	Acknowledges received data
-    # [F]	FIN	Requests connection termination
-    # [R]	RST	Resets a connection
-    # [P]	PSH	Requests prompt delivery of data
-    # [U]	URG	Indicates urgent data
-    #-------------------------------------------------------
-
+    time = dt_object.strftime(" %H:%M:%S %d/%m/%Y")
 
     #---------------------------------------------------------
-    # Identify the protocol and extract available ports
+    #    Identify the protocol and extract available ports
     #---------------------------------------------------------
 
+    #TCP - 
     if packet.haslayer(scapy.TCP):
         protocol = "TCP"
         source_port = packet[scapy.TCP].sport
         destination_port = packet[scapy.TCP].dport
         tcp_flags = get_tcp_flag_description(packet)
+    #UDP
     elif packet.haslayer(scapy.UDP):
         protocol = "UDP"
         source_port = packet[scapy.UDP].sport
         destination_port = packet[scapy.UDP].dport
-
+    #ICMP - ICMP is used for network messages, including the messages used by ping
     elif packet.haslayer(scapy.ICMP):
         protocol = "ICMP"
 
@@ -101,6 +96,7 @@ def get_tcp_flag_description(packet, *, names_only=False):
     """Return a plain-language explanation, or just the flag names for a table cell."""
     # TCP control bits in display order. A packet can carry several at once.
     flag_definitions = (
+        #(number_used_to_check_the_flag, flag_name, explanation)
         (0x002, "SYN", "Synchronize - the sender wants to open a connection."),
         (0x001, "FIN", "Finish - the sender has finished sending. The other device can still send data."),
         (0x004, "RST", "Reset - the sender is refusing or resetting the connection."),
@@ -112,10 +108,19 @@ def get_tcp_flag_description(packet, *, names_only=False):
         (0x100, "AE", "Accurate ECN - helps the devices track network congestion more precisely."),
     )
 
+    #Reads the TCP flags and converts them into a whole number.
     bits = int(packet[TCP].flags)
+
     if bits == 0:
         return "None" if names_only else "This TCP packet has no flags set."
 
+    #1. Goes through every flag definition.
+    #2. Checks whether the flag is switched on
+    #3. Keep its name and explanation if it is.
+
+    #If the packet has SYN and ACK, it will join them both like:
+    #[("SYN", "Synchronize - the sender wants to open a connection."),
+    #("ACK", "Acknowledge - the sender confirms what it has received so far.")]
     flags = [(name, meaning) for mask, name, meaning in flag_definitions if bits & mask]
     names = " + ".join(name for name, _ in flags)
 
@@ -127,9 +132,10 @@ def get_tcp_flag_description(packet, *, names_only=False):
     return "  ".join(meaning for _, meaning in flags)
 
 #----------------------------------------------------------
-# GET DNS
+# GET DNS -> Domain name system
 #----------------------------------------------------------
 def get_dns_query(packet):
+
     if not packet.haslayer(DNS):
         return None
 
@@ -140,6 +146,10 @@ def get_dns_query(packet):
         return None
 
     #Read the first question and remove the trailing fot for display
+    #dsn.qd -> DNS question
+    #[0] -> the first question
+    #.qname -> the domain name being requested
+    #.decode -> converts its bytes into text
     name = dns.qd[0].qname.decode("utf-8", errors="replace")
     return name.removesuffix(".") or "."
 
@@ -147,6 +157,7 @@ def get_dns_query(packet):
 # START CAPTURING PACKETS
 #-------------------------------------------------------------
 def sniff(on_packet=None, stop_requested=None):
+    #if no stop signal was supplied, create one
     if stop_requested is None:
         stop_requested = Event()
 
@@ -155,24 +166,30 @@ def sniff(on_packet=None, stop_requested=None):
         print("Selected network interface: " + conf.iface.name)
         handle_packet = process_packets
     else:
+        #get local IP Address
         local_addresses = local_ip_addresses(conf.ifaces.values())
 
+        # Scapy will call this inner function for each captured packet
         def handle_packet(packet):
+            #store packet data in details - 'True' means now IPV6, ARP, and others can also be processed.
             details = get_packet_details(packet, include_non_ipv4=True)
             protocol = details["protocol"]
-            details["sender"] = endpoint_label(details["source_ip"], protocol,
-                                               details["source_port"], local_addresses)
-            details["recipient"] = endpoint_label(details["destination_ip"], protocol,
-                                                  details["destination_port"], local_addresses)
-            details["TCP flags"] = (get_tcp_flag_description(packet, names_only=True)
-                                    if protocol == "TCP" else None)
+            details["sender"] = endpoint_label(details["source_ip"], protocol, details["source_port"], local_addresses)
+            details["recipient"] = endpoint_label(details["destination_ip"], protocol, details["destination_port"], local_addresses)
+            details["TCP flags"] = (get_tcp_flag_description(packet, names_only=True) if protocol == "TCP" else None)
             on_packet(details)
 
     if stop_requested.is_set():
         return
     
     ready = Event()
-    sniffer = AsyncSniffer(prn=handle_packet, store=False, started_callback=ready.set)
+    sniffer = AsyncSniffer(
+        prn=handle_packet,         #Call handle_packet for every capture packet
+        store=False,               #Do not keep Scapy’s own collection of captured packets
+        started_callback=ready.set #Set the ready signal when capture starts
+    )
+
+    #Starts capturing in Scapy’s background thread.
     sniffer.start()
 
     # Scapy can interrupt an idle socket once its startup callback has run.
@@ -188,7 +205,7 @@ def sniff(on_packet=None, stop_requested=None):
     sniffer.join()
 
 #-------------------------------------------------------------
-# GET PACKETS AND ADD A COUNTER
+# HANDLES PACKETS FOR TERMINAL OUTPUT
 #-------------------------------------------------------------
 def process_packets(packet):
     global counter
@@ -202,9 +219,9 @@ def process_packets(packet):
     print(f"Packet {counter}:\n{json.dumps(details, indent=4)}\n")
 
 
-########################################
-# Background capture for the GUI
-########################################
+#----------------------------------------------
+# BACKGROUND CAPTURE FOR THE GUI
+#----------------------------------------------
 class PacketCapture:
     #One background capture session. Users read its events on their own thread
 
@@ -220,6 +237,7 @@ class PacketCapture:
 
     def _run(self):
         def publish(details):
+            #monotonic -> elapsed time clock
             self.events.put(("packet", monotonic(), details))
 
         try:
