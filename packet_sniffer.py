@@ -8,6 +8,7 @@ from config import configure_environment # Configures Scapy’s cache location o
 configure_environment()
 
 from packet_labels import endpoint_label, local_ip_addresses
+from port_scan import PortScanDetector
 
 import scapy.all as scapy
 from scapy.layers.inet import TCP
@@ -153,6 +154,26 @@ def get_dns_query(packet):
     name = dns.qd[0].qname.decode("utf-8", errors="replace")
     return name.removesuffix(".") or "."
 
+def analyse_packet(packet, detector, *, include_non_ipv4=False):
+    #Extract the information from the captured packet
+    details = get_packet_details(packet, include_non_ipv4=include_non_ipv4)
+
+    #ignore packets that were filtered out
+    if details is None:
+        return
+
+    #Default value for packets without TCP flags
+    flags = 0
+
+    #extract the numerical TCP flag value
+    if details["protocol"] == "TCP":
+        flags = int(packet[TCP].flags)
+
+    #Analyse the packet and store any security warning
+    details["scan_warning"] = detector.observe(details, flags, details["Timestamp"])
+
+    return details
+
 #-------------------------------------------------------------
 # START CAPTURING PACKETS
 #-------------------------------------------------------------
@@ -161,22 +182,47 @@ def sniff(on_packet=None, stop_requested=None):
     if stop_requested is None:
         stop_requested = Event()
 
-    if on_packet is None:
-        #show selected interface
-        print("Selected network interface: " + conf.iface.name)
-        handle_packet = process_packets
-    else:
-        #get local IP Address
-        local_addresses = local_ip_addresses(conf.ifaces.values())
+    # Identify IP addresses belonging to our computer
+    local_addresses = local_ip_addresses(conf.ifaces.values())
 
-        # Scapy will call this inner function for each captured packet
+    # Create one detector for the entire capture session
+    detector = PortScanDetector(local_addresses)
+
+    # Terminal mode
+    if on_packet is None:
+        print("Selected network interface: " + conf.iface.name)
+
         def handle_packet(packet):
-            #store packet data in details - 'True' means now IPV6, ARP, and others can also be processed.
-            details = get_packet_details(packet, include_non_ipv4=True)
+            process_packets(packet, detector)
+    # GUI mode
+    else:
+        def handle_packet(packet):
+            # Extract and analyse the captured packet
+            details = analyse_packet(packet, detector, include_non_ipv4=True)
             protocol = details["protocol"]
-            details["sender"] = endpoint_label(details["source_ip"], protocol, details["source_port"], local_addresses)
-            details["recipient"] = endpoint_label(details["destination_ip"], protocol, details["destination_port"], local_addresses)
-            details["TCP flags"] = (get_tcp_flag_description(packet, names_only=True) if protocol == "TCP" else None)
+
+            # Create user-friendly endpoint labels
+            details["sender"] = endpoint_label(
+                details["source_ip"],
+                protocol,
+                details["source_port"],
+                local_addresses
+            )
+
+            details["recipient"] = endpoint_label(
+                details["destination_ip"],
+                protocol,
+                details["destination_port"],
+                local_addresses
+            )
+
+            # Retrieve readable TCP flag names
+            details["TCP flags"] = (
+                get_tcp_flag_description(packet, names_only=True)
+                if protocol == "TCP" else None
+            )
+
+            # Send the analysed packet to the GUI
             on_packet(details)
 
     if stop_requested.is_set():
@@ -207,15 +253,19 @@ def sniff(on_packet=None, stop_requested=None):
 #-------------------------------------------------------------
 # HANDLES PACKETS FOR TERMINAL OUTPUT
 #-------------------------------------------------------------
-def process_packets(packet):
+def process_packets(packet, detector):
     global counter
 
-    details = get_packet_details(packet)
+    # Extract and analyse the packet
+    details = analyse_packet(packet, detector)
+    
     if details is None:
         return
 
     counter += 1
     packets[counter] = details
+    
+    # Display packet information in the terminal
     print(f"Packet {counter}:\n{json.dumps(details, indent=4)}\n")
 
 
