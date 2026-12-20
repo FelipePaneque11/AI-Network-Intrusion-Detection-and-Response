@@ -6,6 +6,7 @@ from time import monotonic
 
 import tkinter as tk
 from tkinter import ttk
+from tkinter.scrolledtext import ScrolledText
 
 from packet_sniffer import PacketCapture
 
@@ -30,8 +31,8 @@ class CaptureDashboard:
     def __init__(self, window):
         self.window = window
         window.title("Network Sniffer")
-        window.geometry("990x530")
-        window.minsize(730, 360)
+        window.geometry("990x660")
+        window.minsize(730, 540)
         self.body = ttk.Frame(window, padding=12)
         self.body.pack(fill="both", expand=True)
 
@@ -40,6 +41,7 @@ class CaptureDashboard:
         self.closing = False
         self.status = tk.StringVar(value="Ready to capture")
         self.build_summary()
+        self.build_alerts()
         self.build_controls()
         self.build_table()
         ttk.Label(self.body, textvariable=self.status).pack(anchor="w", pady=(8, 0))
@@ -67,6 +69,46 @@ class CaptureDashboard:
                 row=1, column=index
             )
 
+    def build_alerts(self):
+        # Store the latest 100 security alerts
+        self.alerts = deque(maxlen=100)
+
+        # Create a dedicated section for security alerts
+        frame = ttk.LabelFrame(self.body,text="Security alerts (UTC)", padding=6)
+        frame.pack(fill="x", pady=(8, 0))
+
+        # Create a scrollable text area
+        self.alert_log = ScrolledText(
+            frame,
+            height=4,
+            width=1,
+            wrap="word",
+            font="TkDefaultFont",
+            state="disabled"
+        )
+
+        self.alert_log.pack(fill="x")
+
+    def refresh_alerts(self):
+        # Temporarily enable editing
+        self.alert_log.configure(state="normal")
+
+        # Remove the previously displayed text
+        self.alert_log.delete("1.0", "end")
+
+        # Display all recorded security alerts
+        if self.alerts:
+            self.alert_log.insert("1.0", "\n".join(self.alerts))
+        # Display a default message when there are no alerts
+        else:
+            self.alert_log.insert( "1.0","No alerts in this capture.")
+
+        # Show the most recent alert
+        self.alert_log.see("1.0")
+
+        # Prevent manual editing
+        self.alert_log.configure(state="disabled")
+
     def build_controls(self):
         bar = ttk.Frame(self.body)
         bar.pack(fill="x", pady=10)
@@ -84,7 +126,9 @@ class CaptureDashboard:
         visible = [key for key, _, _ in COLUMNS]
         # Keep the full explanation with its row, even when the table scrolls.
         self.table = ttk.Treeview(frame, columns=[*visible, "meaning"], displaycolumns=visible,
-                                  show="headings", selectmode="browse")
+                                  show="headings", selectmode="browse", height=5)
+        # Define the appearance of packets that trigger an alert
+        self.table.tag_configure("alert",background="#FFE4C2", foreground="#712900")
         for key, label, width in COLUMNS:
             self.table.heading(key, text=label)
             self.table.column(key, width=width, minwidth=width, anchor="w")
@@ -116,6 +160,11 @@ class CaptureDashboard:
     # Capture lifecycle
     def reset_capture(self):
         self.count = 0
+
+        # Clear previous security alerts
+        self.alerts.clear()
+        self.refresh_alerts()
+
         self.last_seen = {}
         self.started = monotonic()
         self.update_summary(self.started)
@@ -181,6 +230,18 @@ class CaptureDashboard:
         values.append(packet["TCP Flag"] or "")
         follow_latest = self.table.yview()[1] >= 1
         row = self.table.insert("", "end", values=values)
+        # Retrieve any security warning associated with this packet
+        warning = packet.get("scan_warning")
+        # Check if the detector generated a warning
+        if warning:
+            # Highlight the packet in the table
+            self.table.item(row, tags=("alert",))
+            # Retrieve the packet's capture time
+            timestamp = packet["Time"].strip()
+            # Insert the newest alert at the beginning
+            self.alerts.appendleft(f"[{timestamp}] {warning}")
+            # Update the security alerts panel
+            self.refresh_alerts()
         self.rows.append(row)
         if len(self.rows) > VISIBLE_ROWS:
             self.table.delete(self.rows.popleft())
