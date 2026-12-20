@@ -48,6 +48,7 @@ class PortScanDetector:
         #Only SYN connection attempts where destination is our computer passes through.
         return True
 
+    #Sliding window - removed ports that passed 10 seconds.
     def remove_expired_ports(self, ports, now):
         #Go through each port and its latests timestamps
         for port, last_seen in list(ports.items()):
@@ -58,12 +59,13 @@ class PortScanDetector:
             if age >= self.window_seconds:
                 del ports[port]
 
+    #clear the dictionary with empty connections.
     def cleanup(self, now):
         #avoid checking every device on every packet
         if now < self.next_cleanup:
             return
 
-        #Go through every recorded pair of devices
+        #Go through every recorded pair of connections
         for pair, ports in list(self.attempts.items()):
             
             #remove expired connection attempts
@@ -104,14 +106,32 @@ class PortScanDetector:
         #retrieve the dictionary for this pair
         ports = self.attempts[pair]
 
-        #Remove expired poirts before recording the attempt
+        #Remove expired ports before recording the attempt
         self.remove_expired_ports(ports, now)
+
+        #Count the number of distinct ports before the new attempt
+        previous_count = len(ports)
 
         #Store the destination port and its latest timestamp
         ports[port] = now
 
+        #Count the number of distinct ports after the new attempt
+        current_count = len(ports)
 
+        #Check if the number of distinct ports crossed the threshold
+        if previous_count < self.threshold and current_count >= self.threshold:
+            #return a security warning
+            return (
+                f"Possible port scan. {source} tried {current_count} different "
+                f"TCP ports on {destination} within {self.window_seconds} seconds."
+            ) 
 
+        #no suspicious activity detected
+        return None
+
+#-------------------------------------------------
+# Testing it
+#-------------------------------------------------
 if __name__ == "__main__":
 
     local_addresses = {"192.168.1.10"}
@@ -164,3 +184,31 @@ if __name__ == "__main__":
 
     print("\n--- After 25 seconds ---")
     print(detector.attempts)
+
+    print("\n--- Testing port scan detection ---")
+    packet["source_ip"] = "192.168.1.15"
+
+    # Each tuple contains (timestamp, destination port)
+    attempts = [
+        (26, 22),
+        (27, 80),
+        (28, 443),
+        (29, 443),
+        (30, 8080),
+        (31, 8443),
+        (32, 8443),
+        (33, 53),
+        (37, 25)
+    ]
+
+    # Simulate each incoming connection attempt
+    for now, port in attempts:
+
+        packet["destination_port"] = port
+
+        # Check if the detector returns a warning
+        warning = detector.observe(packet, SYN, now)
+
+        # Display the warning if one was generated
+        if warning:
+            print(f"{now}s - {warning}")
